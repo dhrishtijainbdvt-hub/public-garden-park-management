@@ -8,13 +8,61 @@ os.environ["ADMIN_PASSWORD"] = "Test-Admin-Passphrase-2026!"
 os.environ["SECRET_KEY"] = "test-only-secret-key"
 os.environ["APP_ENV"] = "test"
 
-from app import app, get_collection  # noqa: E402
+from app import (  # noqa: E402
+    PostgresConnection,
+    app,
+    get_collection,
+    resolve_database_path,
+)
 
 
 JPEG_DATA_URL = "data:image/jpeg;base64,/9j/"
 
 
 class ParkManagementApiTests(unittest.TestCase):
+    def test_postgres_connection_translates_sqlite_placeholders_and_write_lock(self):
+        class FakeConnection:
+            def __init__(self):
+                self.calls = []
+
+            def execute(self, statement, parameters=()):
+                self.calls.append((statement, parameters))
+
+        raw_connection = FakeConnection()
+        connection = PostgresConnection(raw_connection)
+
+        connection.execute("SELECT value FROM store WHERE key = ?", ("complaints",))
+        connection.execute("BEGIN IMMEDIATE")
+
+        self.assertEqual(
+            raw_connection.calls[0],
+            ("SELECT value FROM store WHERE key = %s", ("complaints",)),
+        )
+        self.assertEqual(
+            raw_connection.calls[1],
+            ("SELECT pg_advisory_xact_lock(%s)", (735834612345,)),
+        )
+
+    def test_production_requires_explicit_persistent_database_path(self):
+        with self.assertRaisesRegex(RuntimeError, "DATABASE_PATH"):
+            resolve_database_path(None, "production", TEST_DIRECTORY)
+        with self.assertRaisesRegex(RuntimeError, "DATABASE_PATH"):
+            resolve_database_path("data.db", "production", TEST_DIRECTORY)
+        with self.assertRaisesRegex(RuntimeError, "DATABASE_PATH"):
+            resolve_database_path(None, "development", TEST_DIRECTORY, on_render=True)
+        self.assertEqual(
+            resolve_database_path(
+                os.path.join(TEST_DIRECTORY, "persistent.db"),
+                "production",
+                TEST_DIRECTORY,
+            ),
+            os.path.join(TEST_DIRECTORY, "persistent.db"),
+        )
+        self.assertEqual(
+            resolve_database_path(None, "development", TEST_DIRECTORY),
+            os.path.join(TEST_DIRECTORY, "data.db"),
+        )
+
     @classmethod
     def tearDownClass(cls):
         for suffix in ("", "-wal", "-shm"):

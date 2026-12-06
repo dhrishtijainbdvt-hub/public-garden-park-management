@@ -17,10 +17,33 @@ from flask import Flask, jsonify, request, send_from_directory, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(APP_DIR, "data.db"))
+ON_RENDER = os.environ.get("RENDER", "").lower() == "true"
+APP_ENV = os.environ.get("APP_ENV", "")
+if not ON_RENDER and APP_ENV.lower() not in {"production", "test"}:
+    from dotenv import load_dotenv
+
+    load_dotenv(os.path.join(APP_DIR, ".env.local"))
+DATABASE_URL = os.environ.get("DATABASE_URL")
+
+
+def resolve_database_path(configured_path, app_env, app_dir, on_render=False):
+    production = app_env.lower() == "production" or on_render
+    if production and (
+        not configured_path or not os.path.isabs(configured_path)
+    ):
+        raise RuntimeError(
+            "Set DATABASE_PATH to an absolute file path on persistent storage "
+            "before starting in production."
+        )
+    return configured_path or os.path.join(app_dir, "data.db")
+
+
+DB_PATH = None if DATABASE_URL else resolve_database_path(
+    os.environ.get("DATABASE_PATH"), APP_ENV, APP_DIR, on_render=ON_RENDER
+)
 _lock = threading.RLock()
 configured_secret_key = os.environ.get("SECRET_KEY")
-if os.environ.get("APP_ENV", "").lower() == "production" and not configured_secret_key:
+if APP_ENV.lower() == "production" and not configured_secret_key:
     raise RuntimeError("Set a persistent SECRET_KEY before starting in production.")
 
 app = Flask(__name__, static_folder=None)
@@ -30,7 +53,7 @@ app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.environ.get(
-        "COOKIE_SECURE", "true" if os.environ.get("APP_ENV") == "production" else "false"
+        "COOKIE_SECURE", "true" if APP_ENV.lower() == "production" else "false"
     ).lower() == "true",
     PERMANENT_SESSION_LIFETIME=60 * 60 * 8,
 )
@@ -72,7 +95,30 @@ class InvalidTechnicianUpdate(ValueError):
     pass
 
 
+class PostgresConnection:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def execute(self, statement, parameters=()):
+        if statement.strip().upper() == "BEGIN IMMEDIATE":
+            return self.connection.execute(
+                "SELECT pg_advisory_xact_lock(%s)", (735834612345,)
+            )
+        return self.connection.execute(statement.replace("?", "%s"), parameters)
+
+    def __getattr__(self, name):
+        return getattr(self.connection, name)
+
+
 def get_db():
+    if DATABASE_URL:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        conn = psycopg.connect(
+            DATABASE_URL, connect_timeout=10, row_factory=dict_row
+        )
+        return PostgresConnection(conn)
     os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
@@ -95,6 +141,7 @@ def init_db():
     with _lock:
         conn = get_db()
         try:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS store (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
             )
@@ -108,7 +155,9 @@ def init_db():
             )
             for key, value in DEFAULTS.items():
                 conn.execute(
-                    "INSERT OR IGNORE INTO store (key, value) VALUES (?, ?)", (key, value)
+                    "INSERT INTO store (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO NOTHING",
+                    (key, value),
                 )
 
             tech_row = conn.execute(
@@ -227,7 +276,9 @@ def init_db():
             next_id = max((int(c.get("id", 0)) for c in complaints), default=0)
             conn.execute(
                 "INSERT INTO counters (key, value) VALUES ('complaints', ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = MAX(value, excluded.value)",
+                "ON CONFLICT(key) DO UPDATE SET value = CASE "
+                "WHEN counters.value > excluded.value THEN counters.value "
+                "ELSE excluded.value END",
                 (next_id,),
             )
 
@@ -236,7 +287,8 @@ def init_db():
                 if not 12 <= len(configured_password) <= 256:
                     raise RuntimeError("ADMIN_PASSWORD must be between 12 and 256 characters.")
                 conn.execute(
-                    "INSERT OR IGNORE INTO store (key, value) VALUES (?, ?)",
+                    "INSERT INTO store (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO NOTHING",
                     ("admin_password_hash", generate_password_hash(configured_password)),
                 )
             conn.commit()

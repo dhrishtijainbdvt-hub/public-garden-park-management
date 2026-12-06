@@ -21,6 +21,9 @@ Open <http://127.0.0.1:5000>. The first run creates `data.db` and stores a hash 
 from the municipality dashboard. Add technician accounts there too; technician
 passwords must be at least 12 characters.
 
+When running locally, the app also reads a Git-ignored `.env.local` file (for
+example, one created by the Neon CLI). Tests and Render do not load this file.
+
 If an existing database already has an administrator password hash, changing
 `ADMIN_PASSWORD` does not overwrite it. Use the dashboard to change that password.
 
@@ -39,9 +42,26 @@ not in Git:
 | --- | --- |
 | `SECRET_KEY` | A long, random, stable Flask session-signing key. Keep it unchanged between restarts. |
 | `ADMIN_PASSWORD` | Initial municipality password, at least 12 characters. Used only to initialize a new database. |
-| `DATABASE_PATH` | Path to `data.db` on the provider's persistent disk, for example `/var/data/data.db`. |
+| `DATABASE_URL` | Optional PostgreSQL connection URL. When set, the app uses PostgreSQL instead of SQLite. Keep it private. |
+| `DATABASE_PATH` | SQLite file path on persistent storage, for example `/var/data/data.db`; required in production when `DATABASE_URL` is not set. |
 | `COOKIE_SECURE` | Set to `true` when the site is served over HTTPS. |
 | `APP_ENV` | Set to `production`; the app then requires `SECRET_KEY` and enables secure cookies by default. |
+
+For Render's free web service, use a hosted PostgreSQL provider and set its
+connection URL as `DATABASE_URL` in the Render web service's environment settings.
+Provider free tiers have limits and may pause or expire; review their terms and
+configure backups. The app uses `DATABASE_URL` when present. Otherwise, attach a
+persistent disk (for example, mounted at `/var/data`) and set
+`DATABASE_PATH=/var/data/data.db`. Production startup fails clearly if neither
+database setting is provided instead of silently creating a fresh database in
+Render's temporary deploy directory. Render does not receive the local
+`.env.local` file; add `DATABASE_URL` to the Render web service's environment
+settings without committing or sharing its value.
+
+Switching from SQLite to PostgreSQL does not automatically copy existing data.
+Back up and migrate the SQLite database before switching if it is still available.
+If it has already been lost, a new database cannot restore those records; check
+the hosting provider's backups or snapshots.
 
 Enable HTTPS before inviting users. The host must retain the database disk across
 deploys/restarts, and you should schedule and test database backups. Do not put
