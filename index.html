@@ -1009,7 +1009,7 @@ let sessionReady = null;
 let serverOnline = true;
 
 async function apiRequest(endpoint, method, value) {
-  if (method && sessionReady) await sessionReady;
+  if (method && !csrfToken && sessionReady) await sessionReady;
   const response = await fetch("/api/" + endpoint, {
     method: method || "GET",
     cache: "no-store",
