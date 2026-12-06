@@ -805,6 +805,11 @@ const T = {
     history_title:"Complaint History",
     reopen_btn:"Reopen Complaint", reopened_tag:"Reopened", reopen_reason:"Reason for reopening",
     repair_notes:"Repair Notes (optional)", repair_notes_hint:"What did you do to fix this?", repair_notes_label:"Repair Notes",
+    after_photo_choose_hint:"Choose an after-photo. The preview will appear here before you submit.",
+    after_photo_processing:"Loading selected photo…",
+    after_photo_ready:"Photo ready: ",
+    after_photo_pick_failed:"No photo was returned by the browser. Choose it again and confirm the selection.",
+    after_photo_read_failed:"The selected photo could not be opened. Try saving it on your device as a JPG or PNG, then choose it again.",
     feedback_title:"Rate this resolution", feedback_hint:"Your feedback helps the municipality improve.",
     feedback_submitted:"Thank you for your feedback!", submit_feedback:"Submit Feedback",
     search_placeholder:"Search by ID, citizen or technician name",
@@ -909,6 +914,11 @@ const T = {
     history_title:"ದೂರಿನ ಇತಿಹಾಸ",
     reopen_btn:"ದೂರನ್ನು ಮತ್ತೆ ತೆರೆಯಿರಿ", reopened_tag:"ಮತ್ತೆ ತೆರೆಯಲಾಗಿದೆ", reopen_reason:"ಮತ್ತೆ ತೆರೆಯಲು ಕಾರಣ",
     repair_notes:"ದುರಸ್ತಿ ಟಿಪ್ಪಣಿಗಳು (ಐಚ್ಛಿಕ)", repair_notes_hint:"ನೀವು ಇದನ್ನು ಸರಿಪಡಿಸಲು ಏನು ಮಾಡಿದ್ದೀರಿ?", repair_notes_label:"ದುರಸ್ತಿ ಟಿಪ್ಪಣಿಗಳು",
+    after_photo_choose_hint:"ದುರಸ್ತಿ ನಂತರದ ಫೋಟೋ ಆಯ್ಕೆಮಾಡಿ. ಸಲ್ಲಿಸುವ ಮೊದಲು ಅದರ ಪೂರ್ವವೀಕ್ಷಣೆ ಇಲ್ಲಿ ಕಾಣುತ್ತದೆ.",
+    after_photo_processing:"ಆಯ್ಕೆಮಾಡಿದ ಫೋಟೋವನ್ನು ತೆರೆಯಲಾಗುತ್ತಿದೆ…",
+    after_photo_ready:"ಫೋಟೋ ಸಿದ್ಧವಾಗಿದೆ: ",
+    after_photo_pick_failed:"ಬ್ರೌಸರ್‌ನಿಂದ ಫೋಟೋ ದೊರಕಲಿಲ್ಲ. ಮತ್ತೆ ಆಯ್ಕೆಮಾಡಿ ಮತ್ತು ಆಯ್ಕೆಯನ್ನು ದೃಢೀಕರಿಸಿ.",
+    after_photo_read_failed:"ಆಯ್ಕೆಮಾಡಿದ ಫೋಟೋವನ್ನು ತೆರೆಯಲಾಗಲಿಲ್ಲ. ಅದನ್ನು ನಿಮ್ಮ ಸಾಧನದಲ್ಲಿ JPG ಅಥವಾ PNG ಆಗಿ ಉಳಿಸಿ ಮತ್ತೆ ಆಯ್ಕೆಮಾಡಿ.",
     feedback_title:"ಈ ಪರಿಹಾರವನ್ನು ರೇಟ್ ಮಾಡಿ", feedback_hint:"ನಿಮ್ಮ ಪ್ರತಿಕ್ರಿಯೆ ಪುರಸಭೆಗೆ ಸುಧಾರಿಸಲು ಸಹಾಯ ಮಾಡುತ್ತದೆ.",
     feedback_submitted:"ನಿಮ್ಮ ಪ್ರತಿಕ್ರಿಯೆಗೆ ಧನ್ಯವಾದಗಳು!", submit_feedback:"ಪ್ರತಿಕ್ರಿಯೆ ಸಲ್ಲಿಸಿ",
     search_placeholder:"ಐಡಿ, ನಾಗರಿಕ ಅಥವಾ ತಂತ್ರಜ್ಞರ ಹೆಸರಿನ ಮೂಲಕ ಹುಡುಕಿ",
@@ -1186,10 +1196,28 @@ function refreshAdminView() {
 // Same idea for the technician dashboard: pick up a newly-assigned complaint from the
 // municipality side without the technician needing to log out and back in.
 function refreshTechView() {
-  refreshFromServer(["complaints"], () => { if (currentTech) renderTechDashboard(); });
+  refreshFromServer(["complaints"], () => {
+    if (currentTech && !technicianHasPendingEdits()) renderTechDashboard();
+  });
 }
 
 let dashboardPollTimer = null;
+let technicianPhotoPickerPending = false;
+function beginTechPhotoPick() {
+  technicianPhotoPickerPending = true;
+}
+function cancelTechPhotoPick() {
+  technicianPhotoPickerPending = false;
+}
+function technicianHasPendingEdits() {
+  if (technicianPhotoPickerPending) return true;
+  const active = document.activeElement;
+  if (active && active.matches('textarea[id^="notes_"], input[id^="after_"]')) return true;
+  return Array.from(document.querySelectorAll('textarea[id^="notes_"]'))
+      .some(field => field.value.trim().length > 0) ||
+    Array.from(document.querySelectorAll('input[id^="after_"]'))
+      .some(input => (input.files && input.files.length > 0) || input.dataset.dataurl);
+}
 function startDashboardPolling(which) {
   stopDashboardPolling();
   dashboardPollTimer = setInterval(() => {
@@ -1476,16 +1504,22 @@ function handlePhotoSelect(input) {
   });
 }
 
-function resizeImageToDataURL(file, callback) {
+function resizeImageToDataURL(file, callback, onError) {
+  const fail = message => {
+    if (typeof onError === "function") onError(message);
+    else alert(message);
+  };
   if (!file.type.startsWith("image/") || file.size > 10 * 1024 * 1024) {
-    alert(lang === "kn"
+    fail(lang === "kn"
       ? "ದಯವಿಟ್ಟು 10 MB ಗಿಂತ ಚಿಕ್ಕ ಚಿತ್ರವನ್ನು ಆಯ್ಕೆಮಾಡಿ"
       : "Choose an image smaller than 10 MB.");
     return;
   }
   const reader = new FileReader();
+  reader.onerror = () => fail(T[lang].after_photo_read_failed);
   reader.onload = e => {
     const img = new Image();
+    img.onerror = () => fail(T[lang].after_photo_read_failed);
     img.onload = () => {
       const maxDimension = 500;
       const scale = Math.min(1, maxDimension / img.width, maxDimension / img.height);
@@ -1493,8 +1527,12 @@ function resizeImageToDataURL(file, callback) {
       canvas.width = img.width * scale;
       canvas.height = img.height * scale;
       const ctx = canvas.getContext("2d");
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      callback(canvas.toDataURL("image/jpeg", 0.7));
+      try {
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        callback(canvas.toDataURL("image/jpeg", 0.7));
+      } catch (_error) {
+        fail(T[lang].after_photo_read_failed);
+      }
     };
     img.src = e.target.result;
   };
@@ -2223,8 +2261,9 @@ function renderTechDashboard() {
               <textarea id="notes_${c.id}" rows="2" placeholder="${T[lang].repair_notes_hint}" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:6px;margin-top:4px;"></textarea>
             </label>
             <label style="font-size:.85rem;font-weight:600;display:block;margin-top:8px;">${T[lang].upload_after_photo}
-              <input type="file" accept="image/*" id="after_${c.id}" onchange="previewAfterPhoto(${c.id})">
+              <input type="file" accept="image/*" id="after_${c.id}" onclick="beginTechPhotoPick()" oncancel="cancelTechPhotoPick()" onchange="previewAfterPhoto(${c.id})">
             </label>
+            <p id="afterStatus_${c.id}" class="field-hint" aria-live="polite">${T[lang].after_photo_choose_hint}</p>
             <img id="afterPreview_${c.id}" class="photo-preview" style="display:none;">
             <br>
             <button class="btn btn-primary small" style="margin-top:8px;" onclick="submitAfterPhoto(${c.id})">${T[lang].upload_after_photo}</button>
@@ -2243,16 +2282,31 @@ function markProgress(complaintId) {
 }
 
 function previewAfterPhoto(complaintId) {
+  cancelTechPhotoPick();
   const input = document.getElementById("after_" + complaintId);
   const img = document.getElementById("afterPreview_" + complaintId);
+  const status = document.getElementById("afterStatus_" + complaintId);
   const file = input.files[0];
-  if (!file) return;
+  input.dataset.dataurl = "";
+  img.removeAttribute("src");
+  img.style.display = "none";
+  if (!file) {
+    status.textContent = T[lang].after_photo_pick_failed;
+    return;
+  }
+  status.textContent = T[lang].after_photo_processing;
   resizeImageToDataURL(file, dataUrl => {
-    img.src = dataUrl; img.style.display = "block"; input.dataset.dataurl = dataUrl;
+    img.src = dataUrl;
+    img.style.display = "block";
+    input.dataset.dataurl = dataUrl;
+    status.textContent = T[lang].after_photo_ready + file.name;
+  }, message => {
+    status.textContent = message;
   });
 }
 
 function submitAfterPhoto(complaintId) {
+  cancelTechPhotoPick();
   const input = document.getElementById("after_" + complaintId);
   if (!input || !input.dataset.dataurl) {
     alert(lang === "kn" ? "ದಯವಿಟ್ಟು ನಂತರದ ಫೋಟೋ ಸೇರಿಸಿ" : "Please attach an after-photo first.");
