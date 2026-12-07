@@ -13,6 +13,7 @@ from app import (  # noqa: E402
     app,
     get_collection,
     resolve_database_path,
+    resolve_secret_key,
 )
 
 
@@ -43,6 +44,23 @@ class ParkManagementApiTests(unittest.TestCase):
             ("SELECT pg_advisory_xact_lock(%s)", (735834612345,)),
         )
 
+    def test_postgres_connection_returns_pooled_connection_only_once(self):
+        class FakePool:
+            def __init__(self):
+                self.returned = []
+
+            def putconn(self, connection):
+                self.returned.append(connection)
+
+        raw_connection = object()
+        pool = FakePool()
+        connection = PostgresConnection(raw_connection, pool)
+
+        connection.close()
+        connection.close()
+
+        self.assertEqual(pool.returned, [raw_connection])
+
     def test_production_requires_explicit_persistent_database_path(self):
         with self.assertRaisesRegex(RuntimeError, "DATABASE_PATH"):
             resolve_database_path(None, "production", TEST_DIRECTORY)
@@ -61,6 +79,16 @@ class ParkManagementApiTests(unittest.TestCase):
         self.assertEqual(
             resolve_database_path(None, "development", TEST_DIRECTORY),
             os.path.join(TEST_DIRECTORY, "data.db"),
+        )
+
+    def test_production_requires_stable_session_secret_on_render(self):
+        with self.assertRaisesRegex(RuntimeError, "SECRET_KEY"):
+            resolve_secret_key(None, "development", on_render=True)
+        with self.assertRaisesRegex(RuntimeError, "SECRET_KEY"):
+            resolve_secret_key("", "production")
+        self.assertEqual(
+            resolve_secret_key("configured-key", "development", on_render=True),
+            "configured-key",
         )
 
     @classmethod
@@ -115,10 +143,22 @@ class ParkManagementApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/complaints").status_code, 401)
         self.assertEqual(self.client.get("/api/technicians").status_code, 401)
         self.assertEqual(self.client.get("/api/suggestions").status_code, 401)
+        self.assertEqual(self.client.get("/api/admin/dashboard").status_code, 401)
         self.assertEqual(self.post("/api/admin-password", {"value": "attacker"}).status_code, 401)
         self.assertEqual(self.client.get("/app.py").status_code, 404)
         self.assertEqual(self.client.get("/tests/test_app.py").status_code, 404)
         self.assertEqual(self.client.get("/api/admin-password").status_code, 404)
+
+    def test_admin_dashboard_returns_all_data_in_one_authenticated_request(self):
+        self.login_admin()
+
+        response = self.client.get("/api/admin/dashboard")
+
+        self.assertEqual(response.status_code, 200, response.get_json())
+        self.assertEqual(
+            set(response.get_json()),
+            {"complaints", "technicians", "suggestions", "extra_parks"},
+        )
 
     def test_report_validation_tracking_and_private_fields(self):
         invalid = self.post("/api/complaints/new", {

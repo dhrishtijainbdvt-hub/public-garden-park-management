@@ -19,6 +19,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 ON_RENDER = os.environ.get("RENDER", "").lower() == "true"
 APP_ENV = os.environ.get("APP_ENV", "")
+IS_PRODUCTION = APP_ENV.lower() == "production" or ON_RENDER
 if not ON_RENDER and APP_ENV.lower() not in {"production", "test"}:
     from dotenv import load_dotenv
 
@@ -38,22 +39,31 @@ def resolve_database_path(configured_path, app_env, app_dir, on_render=False):
     return configured_path or os.path.join(app_dir, "data.db")
 
 
+def resolve_secret_key(configured_key, app_env, on_render=False):
+    production = app_env.lower() == "production" or on_render
+    if production and not configured_key:
+        raise RuntimeError("Set a stable SECRET_KEY before starting in production.")
+    return configured_key or secrets.token_hex(32)
+
+
 DB_PATH = None if DATABASE_URL else resolve_database_path(
     os.environ.get("DATABASE_PATH"), APP_ENV, APP_DIR, on_render=ON_RENDER
 )
 _lock = threading.RLock()
-configured_secret_key = os.environ.get("SECRET_KEY")
-if APP_ENV.lower() == "production" and not configured_secret_key:
-    raise RuntimeError("Set a persistent SECRET_KEY before starting in production.")
+_postgres_pool = None
+_postgres_pool_lock = threading.Lock()
+configured_secret_key = resolve_secret_key(
+    os.environ.get("SECRET_KEY"), APP_ENV, on_render=ON_RENDER
+)
 
 app = Flask(__name__, static_folder=None)
 app.config.update(
-    SECRET_KEY=configured_secret_key or secrets.token_hex(32),
+    SECRET_KEY=configured_secret_key,
     MAX_CONTENT_LENGTH=3 * 1024 * 1024,
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.environ.get(
-        "COOKIE_SECURE", "true" if APP_ENV.lower() == "production" else "false"
+        "COOKIE_SECURE", "true" if IS_PRODUCTION else "false"
     ).lower() == "true",
     PERMANENT_SESSION_LIFETIME=60 * 60 * 8,
 )
@@ -96,8 +106,10 @@ class InvalidTechnicianUpdate(ValueError):
 
 
 class PostgresConnection:
-    def __init__(self, connection):
+    def __init__(self, connection, pool=None):
         self.connection = connection
+        self.pool = pool
+        self.released = False
 
     def execute(self, statement, parameters=()):
         if statement.strip().upper() == "BEGIN IMMEDIATE":
@@ -106,19 +118,45 @@ class PostgresConnection:
             )
         return self.connection.execute(statement.replace("?", "%s"), parameters)
 
+    def close(self):
+        if self.released:
+            return
+        self.released = True
+        if self.pool:
+            self.pool.putconn(self.connection)
+        else:
+            self.connection.close()
+
     def __getattr__(self, name):
         return getattr(self.connection, name)
 
 
+def get_postgres_pool():
+    global _postgres_pool
+    if _postgres_pool is None:
+        with _postgres_pool_lock:
+            if _postgres_pool is None:
+                from psycopg.rows import dict_row
+                from psycopg_pool import ConnectionPool
+
+                _postgres_pool = ConnectionPool(
+                    conninfo=DATABASE_URL,
+                    min_size=0,
+                    max_size=5,
+                    max_idle=60,
+                    timeout=10,
+                    kwargs={
+                        "connect_timeout": 10,
+                        "row_factory": dict_row,
+                    },
+                )
+    return _postgres_pool
+
+
 def get_db():
     if DATABASE_URL:
-        import psycopg
-        from psycopg.rows import dict_row
-
-        conn = psycopg.connect(
-            DATABASE_URL, connect_timeout=10, row_factory=dict_row
-        )
-        return PostgresConnection(conn)
+        pool = get_postgres_pool()
+        return PostgresConnection(pool.getconn(), pool)
     os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
@@ -525,6 +563,28 @@ def get_session():
         "role": session.get("role"),
         "technician": session.get("technician"),
     })
+
+
+@app.route("/api/admin/dashboard", methods=["GET"])
+@login_required("admin")
+def admin_dashboard():
+    conn = get_db()
+    try:
+        rows = conn.execute(
+            "SELECT key, value FROM store WHERE key IN (?, ?, ?, ?)",
+            ("complaints", "technicians", "suggestions", "extra_parks"),
+        ).fetchall()
+        data = {key: json.loads(value) for key, value in DEFAULTS.items()}
+        for row in rows:
+            data[row["key"]] = json.loads(row["value"])
+        return jsonify({
+            "complaints": data["complaints"],
+            "technicians": data["technicians"],
+            "suggestions": data["suggestions"],
+            "extra_parks": data["extra_parks"],
+        })
+    finally:
+        conn.close()
 
 
 @app.route("/api/login/admin", methods=["POST"])

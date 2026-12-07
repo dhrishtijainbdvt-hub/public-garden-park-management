@@ -1177,8 +1177,13 @@ function showView(name) {
 // called right after opening the dashboard, and every few seconds while it stays open, so a
 // complaint a citizen just submitted on their own phone shows up here without a manual reload.
 function refreshAdminView() {
-  refreshFromServer(["complaints", "technicians", "suggestions", "extra-parks"], () => {
+  syncPull("admin/dashboard").then(data => {
+    if (!data) return;
     if (!isAdmin) return;
+    complaintCache = data.complaints;
+    technicianCache = data.technicians;
+    suggestionCache = data.suggestions;
+    extraParkCache = data.extra_parks;
     rehydrateExtraParks();
     renderAdminComplaints();
     populateAdminFilters();

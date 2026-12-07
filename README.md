@@ -40,12 +40,12 @@ not in Git:
 
 | Variable | Purpose |
 | --- | --- |
-| `SECRET_KEY` | A long, random, stable Flask session-signing key. Keep it unchanged between restarts. |
+| `SECRET_KEY` | Required on Render and in production: a long, random, stable Flask session-signing key. Keep it unchanged between restarts. |
 | `ADMIN_PASSWORD` | Initial municipality password, at least 12 characters. Used only to initialize a new database. |
 | `DATABASE_URL` | Optional PostgreSQL connection URL. When set, the app uses PostgreSQL instead of SQLite. Keep it private. |
 | `DATABASE_PATH` | SQLite file path on persistent storage, for example `/var/data/data.db`; required in production when `DATABASE_URL` is not set. |
 | `COOKIE_SECURE` | Set to `true` when the site is served over HTTPS. |
-| `APP_ENV` | Set to `production`; the app then requires `SECRET_KEY` and enables secure cookies by default. |
+| `APP_ENV` | Set to `production`; Render is treated as production automatically. Production requires `SECRET_KEY` and enables secure cookies by default. |
 
 For Render's free web service, use a hosted PostgreSQL provider and set its
 connection URL as `DATABASE_URL` in the Render web service's environment settings.
@@ -56,7 +56,9 @@ persistent disk (for example, mounted at `/var/data`) and set
 database setting is provided instead of silently creating a fresh database in
 Render's temporary deploy directory. Render does not receive the local
 `.env.local` file; add `DATABASE_URL` to the Render web service's environment
-settings without committing or sharing its value.
+settings without committing or sharing its value. PostgreSQL connections are
+reused in a small per-process pool. The first request can still be slower when
+Render or the database provider has suspended a free service.
 
 Switching from SQLite to PostgreSQL does not automatically copy existing data.
 Back up and migrate the SQLite database before switching if it is still available.
