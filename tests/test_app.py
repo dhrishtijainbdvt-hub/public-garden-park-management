@@ -44,23 +44,6 @@ class ParkManagementApiTests(unittest.TestCase):
             ("SELECT pg_advisory_xact_lock(%s)", (735834612345,)),
         )
 
-    def test_postgres_connection_returns_pooled_connection_only_once(self):
-        class FakePool:
-            def __init__(self):
-                self.returned = []
-
-            def putconn(self, connection):
-                self.returned.append(connection)
-
-        raw_connection = object()
-        pool = FakePool()
-        connection = PostgresConnection(raw_connection, pool)
-
-        connection.close()
-        connection.close()
-
-        self.assertEqual(pool.returned, [raw_connection])
-
     def test_production_requires_explicit_persistent_database_path(self):
         with self.assertRaisesRegex(RuntimeError, "DATABASE_PATH"):
             resolve_database_path(None, "production", TEST_DIRECTORY)

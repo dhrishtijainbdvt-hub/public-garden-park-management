@@ -50,8 +50,6 @@ DB_PATH = None if DATABASE_URL else resolve_database_path(
     os.environ.get("DATABASE_PATH"), APP_ENV, APP_DIR, on_render=ON_RENDER
 )
 _lock = threading.RLock()
-_postgres_pool = None
-_postgres_pool_lock = threading.Lock()
 configured_secret_key = resolve_secret_key(
     os.environ.get("SECRET_KEY"), APP_ENV, on_render=ON_RENDER
 )
@@ -106,10 +104,8 @@ class InvalidTechnicianUpdate(ValueError):
 
 
 class PostgresConnection:
-    def __init__(self, connection, pool=None):
+    def __init__(self, connection):
         self.connection = connection
-        self.pool = pool
-        self.released = False
 
     def execute(self, statement, parameters=()):
         if statement.strip().upper() == "BEGIN IMMEDIATE":
@@ -119,44 +115,21 @@ class PostgresConnection:
         return self.connection.execute(statement.replace("?", "%s"), parameters)
 
     def close(self):
-        if self.released:
-            return
-        self.released = True
-        if self.pool:
-            self.pool.putconn(self.connection)
-        else:
-            self.connection.close()
+        self.connection.close()
 
     def __getattr__(self, name):
         return getattr(self.connection, name)
 
 
-def get_postgres_pool():
-    global _postgres_pool
-    if _postgres_pool is None:
-        with _postgres_pool_lock:
-            if _postgres_pool is None:
-                from psycopg.rows import dict_row
-                from psycopg_pool import ConnectionPool
-
-                _postgres_pool = ConnectionPool(
-                    conninfo=DATABASE_URL,
-                    min_size=0,
-                    max_size=5,
-                    max_idle=60,
-                    timeout=10,
-                    kwargs={
-                        "connect_timeout": 10,
-                        "row_factory": dict_row,
-                    },
-                )
-    return _postgres_pool
-
-
 def get_db():
     if DATABASE_URL:
-        pool = get_postgres_pool()
-        return PostgresConnection(pool.getconn(), pool)
+        import psycopg
+        from psycopg.rows import dict_row
+
+        conn = psycopg.connect(
+            DATABASE_URL, connect_timeout=10, row_factory=dict_row
+        )
+        return PostgresConnection(conn)
     os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
