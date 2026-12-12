@@ -13,6 +13,7 @@ import sqlite3
 import threading
 import time
 from functools import wraps
+from urllib.parse import urlsplit, urlunsplit
 
 from flask import (
     Flask,
@@ -33,7 +34,28 @@ if not ON_RENDER and APP_ENV.lower() not in {"production", "test"}:
     from dotenv import load_dotenv
 
     load_dotenv(os.path.join(APP_DIR, ".env.local"))
-DATABASE_URL = os.environ.get("DATABASE_URL")
+
+
+def normalize_neon_database_url(database_url):
+    if not database_url:
+        return database_url
+    parsed = urlsplit(database_url)
+    host = parsed.hostname or ""
+    if not host.endswith(".neon.tech") or "-pooler." not in host.lower():
+        return database_url
+    userinfo, separator, host_and_port = parsed.netloc.rpartition("@")
+    if not separator:
+        host_and_port = parsed.netloc
+    host_and_port = re.sub(
+        r"-pooler(?=\.)", "", host_and_port, count=1, flags=re.IGNORECASE
+    )
+    netloc = f"{userinfo}@{host_and_port}" if separator else host_and_port
+    return urlunsplit(
+        (parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment)
+    )
+
+
+DATABASE_URL = normalize_neon_database_url(os.environ.get("DATABASE_URL"))
 
 
 def resolve_database_path(configured_path, app_env, app_dir, on_render=False):

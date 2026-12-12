@@ -63,7 +63,9 @@ Render's temporary deploy directory. Render does not receive the local
 settings without committing or sharing its value. The app uses a bounded
 PostgreSQL connection pool; idle connections are recycled before Neon's free
 compute can suspend and leave stale sockets behind, and broken connections are
-discarded by the pool.
+discarded by the pool. Neon `-pooler` URLs are normalized to the direct database
+hostname; the application already manages its own connection pool, and the
+production endpoint's transaction pooler may be disabled.
 Municipality and technician dashboards poll every 15 seconds while visible and
 do not overlap slow refreshes. The first request can still be slower after
 Render's free web service or Neon's free compute has suspended.

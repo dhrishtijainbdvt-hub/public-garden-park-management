@@ -12,6 +12,7 @@ from app import (  # noqa: E402
     PostgresConnection,
     app,
     get_collection,
+    normalize_neon_database_url,
     resolve_database_path,
     resolve_secret_key,
 )
@@ -21,6 +22,25 @@ JPEG_DATA_URL = "data:image/jpeg;base64,/9j/"
 
 
 class ParkManagementApiTests(unittest.TestCase):
+    def test_neon_pooled_url_uses_direct_host_and_preserves_connection_options(self):
+        pooled_url = (
+            "postgresql://app:secret@ep-example-pooler.c-5.ap-southeast-1."
+            "aws.neon.tech:5432/neondb?sslmode=require"
+        )
+
+        self.assertEqual(
+            normalize_neon_database_url(pooled_url),
+            "postgresql://app:secret@ep-example.c-5.ap-southeast-1."
+            "aws.neon.tech:5432/neondb?sslmode=require",
+        )
+
+    def test_neon_url_without_pooler_and_non_neon_url_are_unchanged(self):
+        direct_url = "postgresql://app:secret@ep-example.c-5.aws.neon.tech/neondb"
+        other_url = "postgresql://app:secret@db.example.com/neondb"
+
+        self.assertEqual(normalize_neon_database_url(direct_url), direct_url)
+        self.assertEqual(normalize_neon_database_url(other_url), other_url)
+
     def test_postgres_connection_translates_sqlite_placeholders_and_write_lock(self):
         class FakeConnection:
             def __init__(self):
