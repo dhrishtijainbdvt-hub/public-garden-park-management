@@ -178,7 +178,6 @@ def get_postgres_pool():
                     max_idle=120,
                     timeout=30,
                     reconnect_timeout=30,
-                    check=ConnectionPool.check_connection,
                     kwargs={
                         "connect_timeout": 10,
                         "row_factory": dict_row,
