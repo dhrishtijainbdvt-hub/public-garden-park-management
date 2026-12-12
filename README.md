@@ -1,9 +1,13 @@
 # Davangere Park and Garden Management
 
 A bilingual (English/Kannada) Flask website for exploring Davangere parks, reporting
-maintenance issues, suggesting improvements, and following repair progress. The site
-uses a shared SQLite database; it is a Flask application and cannot be hosted as a
+maintenance issues, suggesting improvements, and following repair progress. It uses
+SQLite locally and can use hosted PostgreSQL in production; it cannot be hosted as a
 static GitHub Pages site.
+
+Municipality staff can cancel an invalid report with a required reason. The report
+is retained for recordkeeping, removed from technician assignments, and its status
+and cancellation reason are shown to the reporter when they track it.
 
 ## Run locally
 
@@ -56,10 +60,11 @@ persistent disk (for example, mounted at `/var/data`) and set
 database setting is provided instead of silently creating a fresh database in
 Render's temporary deploy directory. Render does not receive the local
 `.env.local` file; add `DATABASE_URL` to the Render web service's environment
-settings without committing or sharing its value. The app opens and closes
-PostgreSQL connections per request so it does not retain idle connections across
-Neon's automatic compute suspension. The first request can still be slower when
-Render or the database provider has suspended a free service.
+settings without committing or sharing its value. The app reuses one PostgreSQL
+connection within each web request and closes it afterward, avoiding stale
+connections across Neon's automatic compute suspension. The first request can
+still be slower when Render or the database provider has suspended a free
+service.
 
 Switching from SQLite to PostgreSQL does not automatically copy existing data.
 Back up and migrate the SQLite database before switching if it is still available.

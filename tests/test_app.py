@@ -44,6 +44,22 @@ class ParkManagementApiTests(unittest.TestCase):
             ("SELECT pg_advisory_xact_lock(%s)", (735834612345,)),
         )
 
+    def test_request_scoped_postgres_connection_closes_only_at_request_end(self):
+        class FakeConnection:
+            closed = False
+
+            def close(self):
+                self.closed = True
+
+        raw_connection = FakeConnection()
+        connection = PostgresConnection(raw_connection, request_scoped=True)
+
+        connection.close()
+        self.assertFalse(raw_connection.closed)
+
+        connection.close_at_request_end()
+        self.assertTrue(raw_connection.closed)
+
     def test_production_requires_explicit_persistent_database_path(self):
         with self.assertRaisesRegex(RuntimeError, "DATABASE_PATH"):
             resolve_database_path(None, "production", TEST_DIRECTORY)
@@ -272,6 +288,83 @@ class ParkManagementApiTests(unittest.TestCase):
         tracked = self.post("/api/track", {"id": complaint_id, "phone": "9876543210"})
         self.assertNotIn("<script>", tracked.get_json()["feedback_comment"])
         self.assertEqual(self.client.get("/api/gallery").get_json(), [])
+
+    def test_municipality_cancellation_requires_reason_and_is_visible_in_tracking(self):
+        complaint_id = self.create_report()
+        self.assertEqual(
+            self.post(
+                f"/api/complaints/{complaint_id}/cancel",
+                {"reason": "Incorrect issue category"},
+            ).status_code,
+            401,
+        )
+
+        self.login_admin()
+        attempted_direct_cancel = self.client.get("/api/complaints").get_json()
+        attempted_direct_cancel[0]["status"] = "cancelled"
+        self.assertEqual(self.client.put(
+            "/api/complaints",
+            json=attempted_direct_cancel,
+            headers={"X-CSRF-Token": self.csrf},
+        ).status_code, 200)
+        self.assertEqual(get_collection("complaints")[0]["status"], "pending")
+
+        assigned = self.client.get("/api/complaints").get_json()
+        assigned[0]["status"] = "assigned"
+        assigned[0]["technician_id"] = 7
+        self.assertEqual(self.client.put(
+            "/api/complaints",
+            json=assigned,
+            headers={"X-CSRF-Token": self.csrf},
+        ).status_code, 200)
+
+        missing_reason = self.post(
+            f"/api/complaints/{complaint_id}/cancel", {"reason": "  "}
+        )
+        self.assertEqual(missing_reason.status_code, 400)
+
+        cancelled = self.post(
+            f"/api/complaints/{complaint_id}/cancel",
+            {"reason": "Incorrect issue category"},
+        )
+        self.assertEqual(cancelled.status_code, 200, cancelled.get_json())
+
+        complaint = get_collection("complaints")[0]
+        self.assertEqual(complaint["status"], "cancelled")
+        self.assertIsNone(complaint["technician_id"])
+        self.assertNotIn(
+            complaint_id,
+            [item["id"] for item in self.client.get("/api/complaints").get_json()
+             if item["technician_id"] == 7],
+        )
+        self.assertEqual(complaint["cancellation_reason"], "Incorrect issue category")
+        self.assertEqual(complaint["history"][-1]["key"], "hist_cancelled")
+
+        tracked = self.post("/api/track", {
+            "id": complaint_id,
+            "phone": "9876543210",
+        })
+        self.assertEqual(tracked.status_code, 200)
+        self.assertEqual(tracked.get_json()["status"], "cancelled")
+        self.assertEqual(
+            tracked.get_json()["cancellation_reason"],
+            "Incorrect issue category",
+        )
+
+        duplicate = self.post(
+            f"/api/complaints/{complaint_id}/cancel",
+            {"reason": "Another reason"},
+        )
+        self.assertEqual(duplicate.status_code, 409)
+
+        stale = self.client.get("/api/complaints").get_json()
+        stale[0]["status"] = "pending"
+        self.assertEqual(self.client.put(
+            "/api/complaints",
+            json=stale,
+            headers={"X-CSRF-Token": self.csrf},
+        ).status_code, 200)
+        self.assertEqual(get_collection("complaints")[0]["status"], "cancelled")
 
 
 if __name__ == "__main__":

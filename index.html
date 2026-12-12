@@ -116,6 +116,7 @@ h1,h2,h3 { font-family:"Fraunces",serif; font-weight:600; margin:0 0 .4em; color
 .status-pill.progress { background:#FDF3DC; color:#8a6416; }
 .status-pill.resolved { background:#E5F1E9; color:var(--green-dark); }
 .status-pill.verified { background:#DCEEE0; color:#1a4a30; border:1px solid var(--green); }
+.status-pill.cancelled { background:#FBEAE7; color:var(--brick); border:1px solid var(--brick); }
 .timeline { display:flex; gap:6px; margin:16px 0; flex-wrap:wrap; }
 .timeline span { flex:1; text-align:center; padding:6px 4px; border-radius:6px; font-size:.72rem; font-weight:600; background:#eee; color:#888; min-width:70px; }
 .timeline span.done { background:var(--green); color:#fff; }
@@ -771,7 +772,7 @@ const PARKS = [
 ];
 
 const ISSUE_TYPES = ["issue_bench","issue_lighting","issue_landscaping","issue_sanitation","issue_equipment","issue_water","issue_other"];
-const STATUS_ORDER = ["pending","assigned","progress","resolved","verified"];
+const STATUS_ORDER = ["pending","assigned","progress","resolved","verified","cancelled"];
 const PRIORITY_SLA_HOURS = { critical: 24, high: 48, medium: 72, low: 168 };
 
 const T = {
@@ -804,6 +805,10 @@ const T = {
     your_phone:"Your Phone Number", phone_must_match:"Phone number must match the one used to submit the complaint.",
     history_title:"Complaint History",
     reopen_btn:"Reopen Complaint", reopened_tag:"Reopened", reopen_reason:"Reason for reopening",
+    status_cancelled:"Cancelled", cancel_report:"Cancel report",
+    cancel_reason_prompt:"Enter the reason for cancelling this report:",
+    cancellation_reason_label:"Cancellation reason",
+    hist_cancelled:"Report cancelled by municipality",
     repair_notes:"Repair Notes (optional)", repair_notes_hint:"What did you do to fix this?", repair_notes_label:"Repair Notes",
     after_photo_choose_hint:"Choose an after-photo. The preview will appear here before you submit.",
     after_photo_processing:"Loading selected photo…",
@@ -913,6 +918,10 @@ const T = {
     your_phone:"ನಿಮ್ಮ ಫೋನ್ ಸಂಖ್ಯೆ", phone_must_match:"ಫೋನ್ ಸಂಖ್ಯೆ ದೂರು ಸಲ್ಲಿಸಿದಾಗ ಬಳಸಿದ ಸಂಖ್ಯೆಗೆ ಹೊಂದಿಕೆಯಾಗಬೇಕು.",
     history_title:"ದೂರಿನ ಇತಿಹಾಸ",
     reopen_btn:"ದೂರನ್ನು ಮತ್ತೆ ತೆರೆಯಿರಿ", reopened_tag:"ಮತ್ತೆ ತೆರೆಯಲಾಗಿದೆ", reopen_reason:"ಮತ್ತೆ ತೆರೆಯಲು ಕಾರಣ",
+    status_cancelled:"ರದ್ದುಗೊಳಿಸಲಾಗಿದೆ", cancel_report:"ದೂರು ರದ್ದುಗೊಳಿಸಿ",
+    cancel_reason_prompt:"ಈ ದೂರನ್ನು ರದ್ದುಗೊಳಿಸುವ ಕಾರಣವನ್ನು ನಮೂದಿಸಿ:",
+    cancellation_reason_label:"ರದ್ದುಗೊಳಿಸುವ ಕಾರಣ",
+    hist_cancelled:"ಪುರಸಭೆಯಿಂದ ದೂರು ರದ್ದುಗೊಳಿಸಲಾಗಿದೆ",
     repair_notes:"ದುರಸ್ತಿ ಟಿಪ್ಪಣಿಗಳು (ಐಚ್ಛಿಕ)", repair_notes_hint:"ನೀವು ಇದನ್ನು ಸರಿಪಡಿಸಲು ಏನು ಮಾಡಿದ್ದೀರಿ?", repair_notes_label:"ದುರಸ್ತಿ ಟಿಪ್ಪಣಿಗಳು",
     after_photo_choose_hint:"ದುರಸ್ತಿ ನಂತರದ ಫೋಟೋ ಆಯ್ಕೆಮಾಡಿ. ಸಲ್ಲಿಸುವ ಮೊದಲು ಅದರ ಪೂರ್ವವೀಕ್ಷಣೆ ಇಲ್ಲಿ ಕಾಣುತ್ತದೆ.",
     after_photo_processing:"ಆಯ್ಕೆಮಾಡಿದ ಫೋಟೋವನ್ನು ತೆರೆಯಲಾಗುತ್ತಿದೆ…",
@@ -1139,7 +1148,9 @@ function applyTranslations() {
   document.getElementById("htmlRoot").lang = lang;
   renderParkGrid();
   renderReportSelects();
-  renderGallery();
+  if (document.getElementById("view-gallery").classList.contains("active")) {
+    renderGallery();
+  }
   if (isAdmin) { renderAdminComplaints(); renderSuggestionsAdmin(); }
   if (currentTech) renderTechDashboard();
 }
@@ -1148,7 +1159,8 @@ function toggleLang() { lang = lang === "en" ? "kn" : "en"; applyTranslations();
 
 function statusLabel(s) {
   return {pending:T[lang].status_pending, assigned:T[lang].status_assigned, progress:T[lang].status_progress,
-          resolved:T[lang].status_resolved, verified:T[lang].status_verified}[s] || s;
+          resolved:T[lang].status_resolved, verified:T[lang].status_verified,
+          cancelled:T[lang].status_cancelled}[s] || s;
 }
 
 // ---------- navigation ----------
@@ -1590,7 +1602,8 @@ async function submitComplaint(e) {
 
 // ---------- SLA helper ----------
 function slaStatus(complaint) {
-  if (complaint.status === "resolved" || complaint.status === "verified") return null;
+  if (complaint.status === "resolved" || complaint.status === "verified" ||
+      complaint.status === "cancelled") return null;
   const hours = PRIORITY_SLA_HOURS[complaint.priority] || 168;
   const submittedTs = complaint.date_submitted_ts || Date.now();
   const elapsedHours = (Date.now() - submittedTs) / 3600000;
@@ -1620,9 +1633,11 @@ async function trackComplaint(e) {
   }
 
   const idx = STATUS_ORDER.indexOf(found.status);
-  const timelineHtml = STATUS_ORDER.map((s,i) =>
-    `<span class="${i <= idx ? 'done' : ''}">${statusLabel(s)}</span>`
-  ).join("");
+  const timelineHtml = found.status === "cancelled"
+    ? `<span class="status-pill cancelled">${statusLabel(found.status)}</span>`
+    : STATUS_ORDER.filter(s => s !== "cancelled").map((s,i) =>
+        `<span class="${i <= idx ? 'done' : ''}">${statusLabel(s)}</span>`
+      ).join("");
 
   let photosHtml = "";
   if (found.photo_before || found.photo_after) {
@@ -1665,6 +1680,7 @@ async function trackComplaint(e) {
       <p class="track-park">${lang === "kn" ? found.park_kn : found.park_en} ${reopenedTag}</p>
       <p class="track-issue">${T[lang][found.issue_type]} ${slaTagHtml(found)}</p>
       <div class="timeline">${timelineHtml}</div>
+      ${found.status === "cancelled" ? `<p class="track-date"><strong>${T[lang].cancellation_reason_label}:</strong> ${found.cancellation_reason || ""}</p>` : ""}
       ${photosHtml}
       <p class="track-date">${T[lang].date_submitted}: ${found.date_submitted}</p>
       <p class="track-date">${T[lang].assigned_technician}: ${techName}</p>
@@ -1908,6 +1924,7 @@ function renderAdminComplaints() {
       }).join("");
     const canVerify = c.status === "resolved";
     const canReopen = c.status === "verified";
+    const isCancelled = c.status === "cancelled";
     const demoTag = c.is_demo ? `<span class="demo-badge">${T[lang].demo_data_badge}</span>` : "";
     return `<tr>
       <td>#${c.id} ${demoTag}</td>
@@ -1918,13 +1935,27 @@ function renderAdminComplaints() {
       <td><span class="status-pill ${c.status}">${statusLabel(c.status)}</span> ${slaTagHtml(c)} ${c.reopen_count > 0 ? `<span class="reopened-tag">×${c.reopen_count}</span>` : ""}</td>
       <td>
         <div class="status-update-form">
-          <select onchange="assignTechnician(${c.id}, this.value)">${techOptions}</select>
-          ${canVerify ? `<button class="btn btn-primary small" onclick="verifyComplaint(${c.id})">${T[lang].verify_btn}</button>` : ""}
-          ${canReopen ? `<button class="btn btn-outline small" onclick="reopenComplaint(${c.id})">${T[lang].reopen_btn}</button>` : ""}
+          ${isCancelled
+            ? `<span>${T[lang].cancellation_reason_label}: ${c.cancellation_reason || ""}</span>`
+            : `<select onchange="assignTechnician(${c.id}, this.value)">${techOptions}</select>
+              ${canVerify ? `<button class="btn btn-primary small" onclick="verifyComplaint(${c.id})">${T[lang].verify_btn}</button>` : ""}
+              ${canReopen ? `<button class="btn btn-outline small" onclick="reopenComplaint(${c.id})">${T[lang].reopen_btn}</button>` : ""}
+              <button class="btn btn-outline small" onclick="cancelComplaint(${c.id})">${T[lang].cancel_report}</button>`}
         </div>
       </td>
     </tr>`;
   }).join("");
+}
+
+async function cancelComplaint(complaintId) {
+  const reason = window.prompt(T[lang].cancel_reason_prompt);
+  if (reason === null || !reason.trim()) return;
+  try {
+    await apiRequest(`complaints/${complaintId}/cancel`, "POST", { reason });
+    await refreshAdminView();
+  } catch (error) {
+    alert(error.message);
+  }
 }
 
 function assignTechnician(complaintId, techId) {

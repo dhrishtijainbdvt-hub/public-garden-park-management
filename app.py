@@ -13,7 +13,15 @@ import threading
 import time
 from functools import wraps
 
-from flask import Flask, jsonify, request, send_from_directory, session
+from flask import (
+    Flask,
+    g,
+    has_request_context,
+    jsonify,
+    request,
+    send_from_directory,
+    session,
+)
 from werkzeug.security import check_password_hash, generate_password_hash
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -78,7 +86,7 @@ ISSUE_TYPES = {
     "issue_equipment", "issue_water", "issue_other",
 }
 PRIORITIES = {"low", "medium", "high", "critical"}
-STATUSES = {"pending", "assigned", "progress", "resolved", "verified"}
+STATUSES = {"pending", "assigned", "progress", "resolved", "verified", "cancelled"}
 BUILTIN_PARKS = {
     1: "Visvesvaraya Park",
     2: "Water Tank Park",
@@ -104,8 +112,9 @@ class InvalidTechnicianUpdate(ValueError):
 
 
 class PostgresConnection:
-    def __init__(self, connection):
+    def __init__(self, connection, request_scoped=False):
         self.connection = connection
+        self.request_scoped = request_scoped
 
     def execute(self, statement, parameters=()):
         if statement.strip().upper() == "BEGIN IMMEDIATE":
@@ -115,6 +124,10 @@ class PostgresConnection:
         return self.connection.execute(statement.replace("?", "%s"), parameters)
 
     def close(self):
+        if not self.request_scoped:
+            self.connection.close()
+
+    def close_at_request_end(self):
         self.connection.close()
 
     def __getattr__(self, name):
@@ -123,17 +136,35 @@ class PostgresConnection:
 
 def get_db():
     if DATABASE_URL:
-        import psycopg
-        from psycopg.rows import dict_row
-
-        conn = psycopg.connect(
-            DATABASE_URL, connect_timeout=10, row_factory=dict_row
-        )
-        return PostgresConnection(conn)
+        if has_request_context():
+            conn = getattr(g, "_postgres_connection", None)
+            if conn is None:
+                conn = connect_postgres(request_scoped=True)
+                g._postgres_connection = conn
+            return conn
+        return connect_postgres()
     os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def connect_postgres(request_scoped=False):
+    import psycopg
+    from psycopg.rows import dict_row
+
+    conn = psycopg.connect(
+        DATABASE_URL, connect_timeout=10, row_factory=dict_row
+    )
+    return PostgresConnection(conn, request_scoped=request_scoped)
+
+
+@app.teardown_appcontext
+def close_request_database(_error=None):
+    conn = getattr(g, "_postgres_connection", None)
+    if conn is not None:
+        conn.close_at_request_end()
+        g._postgres_connection = None
 
 
 def escape_stored_fields(records, fields):
@@ -197,7 +228,8 @@ def init_db():
                 escape_stored_fields(
                     complaints,
                     ("citizen_name", "citizen_phone", "park_en", "park_kn", "description",
-                     "repair_notes", "feedback_comment", "date_submitted", "date_resolved"),
+                     "repair_notes", "feedback_comment", "cancellation_reason",
+                     "date_submitted", "date_resolved"),
                 )
                 used_complaint_ids = set()
                 for complaint in complaints:
@@ -363,7 +395,13 @@ def update_collection(key, update):
 
 def merge_by_id(existing, updates):
     merged = {item.get("id"): item for item in existing}
-    merged.update({item.get("id"): item for item in updates})
+    for item in updates:
+        old = merged.get(item.get("id"))
+        if old and old.get("status") == "cancelled":
+            continue
+        if item.get("status") == "cancelled":
+            continue
+        merged[item.get("id")] = item
     return list(merged.values())
 
 
@@ -452,6 +490,7 @@ def public_complaint(complaint):
             "description", "status", "date_submitted", "date_submitted_ts",
             "date_resolved", "date_resolved_ts", "repair_notes", "history",
             "reopen_count", "feedback_rating", "feedback_comment",
+            "cancellation_reason",
         )
     } | {
         "photo_before": complaint.get("photo_before"),
@@ -716,6 +755,46 @@ def replace_complaints():
     update_collection(
         "complaints", lambda stored: (merge_by_id(stored, body), None)
     )
+    return jsonify({"ok": True})
+
+
+@app.route("/api/complaints/<int:complaint_id>/cancel", methods=["POST"])
+@login_required("admin")
+@csrf_protected
+def cancel_complaint(complaint_id):
+    reason = clean_text(json_body().get("reason"), 500, required=True)
+    if reason is None:
+        return jsonify({"error": "Enter a cancellation reason (up to 500 characters)."}), 400
+
+    cancelled_at = int(time.time() * 1000)
+
+    def cancel_matching_complaint(complaints):
+        complaint = next(
+            (item for item in complaints if item.get("id") == complaint_id),
+            None,
+        )
+        if not complaint:
+            return complaints, "not_found"
+        if complaint.get("status") == "cancelled":
+            return complaints, "already_cancelled"
+        complaint.update({
+            "status": "cancelled",
+            "technician_id": None,
+            "cancellation_reason": reason,
+            "cancelled_ts": cancelled_at,
+        })
+        complaint.setdefault("history", []).append({
+            "key": "hist_cancelled",
+            "ts": cancelled_at,
+            "extra": reason,
+        })
+        return complaints, None
+
+    result = update_collection("complaints", cancel_matching_complaint)
+    if result == "not_found":
+        return jsonify({"error": "Report not found."}), 404
+    if result == "already_cancelled":
+        return jsonify({"error": "This report has already been cancelled."}), 409
     return jsonify({"ok": True})
 
 
