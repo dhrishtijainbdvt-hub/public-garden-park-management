@@ -1865,6 +1865,7 @@ function renderAdminComplaints() {
   const thirtyDaysAgo = Date.now() - 30*24*3600000;
   const recentGroups = {};
   complaints.forEach(c => {
+    if (c.status === "cancelled") return;
     const ts = c.date_submitted_ts || 0;
     if (ts < thirtyDaysAgo) return;
     const key = c.park_id + "|" + c.issue_type;
@@ -2174,18 +2175,21 @@ function renderAnalytics() {
   const byIssue = {};
   const byPriority = {};
   const byStatus = {};
+  const activeComplaints = complaints.filter(c => c.status !== "cancelled");
   complaints.forEach(c => {
+    const statusLbl = statusLabel(c.status);
+    byStatus[statusLbl] = (byStatus[statusLbl] || 0) + 1;
+  });
+  activeComplaints.forEach(c => {
     const parkName = lang === "kn" ? c.park_kn : c.park_en;
     byPark[parkName] = (byPark[parkName] || 0) + 1;
     const issueLabel = T[lang][c.issue_type] || c.issue_type;
     byIssue[issueLabel] = (byIssue[issueLabel] || 0) + 1;
     const priorityLabel = T[lang]["priority_" + c.priority] || c.priority;
     byPriority[priorityLabel] = (byPriority[priorityLabel] || 0) + 1;
-    const statusLbl = statusLabel(c.status);
-    byStatus[statusLbl] = (byStatus[statusLbl] || 0) + 1;
   });
 
-  const resolvedOnes = complaints.filter(c => c.date_resolved_ts && c.date_submitted_ts);
+  const resolvedOnes = activeComplaints.filter(c => c.date_resolved_ts && c.date_submitted_ts);
   let avgHtml;
   if (resolvedOnes.length) {
     const avgMs = resolvedOnes.reduce((sum,c) => sum + (c.date_resolved_ts - c.date_submitted_ts), 0) / resolvedOnes.length;
@@ -2197,7 +2201,7 @@ function renderAnalytics() {
   }
 
   const workload = {};
-  complaints.filter(c => c.status === "assigned" || c.status === "progress").forEach(c => {
+  activeComplaints.filter(c => c.status === "assigned" || c.status === "progress").forEach(c => {
     if (!c.technician_id) return;
     const tech = technicians.find(t => t.id === c.technician_id);
     const name = tech ? tech.name : "?";
@@ -2222,12 +2226,13 @@ function printAdminReport() {
 function exportComplaintsCSV() {
   const complaints = loadComplaints();
   const technicians = loadTechnicians();
-  const headers = ["ID","Park","Issue Type","Priority","Status","Citizen Name","Phone","Technician","Date Submitted","Date Resolved","Reopen Count"];
+  const headers = ["ID","Park","Issue Type","Priority","Status","Citizen Name","Phone","Technician","Date Submitted","Date Resolved","Reopen Count","Cancellation Reason"];
   const rows = complaints.map(c => {
     const tech = technicians.find(t => t.id === c.technician_id);
     return [
       c.id, c.park_en, c.issue_type, c.priority, c.status, c.citizen_name, c.citizen_phone,
-      tech ? tech.name : "", c.date_submitted, c.date_resolved || "", c.reopen_count || 0
+      tech ? tech.name : "", c.date_submitted, c.date_resolved || "", c.reopen_count || 0,
+      c.cancellation_reason || ""
     ].map(v => `"${String(v).replace(/"/g,'""')}"`).join(",");
   });
   const csv = headers.join(",") + "\n" + rows.join("\n");
