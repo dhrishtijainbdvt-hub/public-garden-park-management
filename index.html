@@ -1016,6 +1016,7 @@ let sessionReady = null;
 
 // ---------- server sync layer ----------
 let serverOnline = true;
+let serverErrorStatus = null;
 
 async function apiRequest(endpoint, method, value) {
   if (method && !csrfToken && sessionReady) await sessionReady;
@@ -1029,8 +1030,13 @@ async function apiRequest(endpoint, method, value) {
     body: value === undefined ? undefined : JSON.stringify(value)
   });
   const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(result.error || "The server could not complete the request.");
+  if (!response.ok) {
+    const error = new Error(result.error || "The server could not complete the request.");
+    error.status = response.status;
+    throw error;
+  }
   serverOnline = true;
+  serverErrorStatus = null;
   updateSyncIndicator();
   return result;
 }
@@ -1040,7 +1046,8 @@ async function syncPush(endpoint, value, method) {
     await apiRequest(endpoint, method || "POST", value);
     return true;
   } catch (error) {
-    serverOnline = false;
+    serverOnline = Number.isInteger(error.status);
+    serverErrorStatus = serverOnline ? error.status : null;
     updateSyncIndicator();
     alert(error.message);
     return false;
@@ -1051,7 +1058,8 @@ async function syncPull(endpoint) {
   try {
     return await apiRequest(endpoint);
   } catch (e) {
-    serverOnline = false;
+    serverOnline = Number.isInteger(e.status);
+    serverErrorStatus = serverOnline ? e.status : null;
     updateSyncIndicator();
     return null;
   }
@@ -1060,8 +1068,16 @@ async function syncPull(endpoint) {
 function updateSyncIndicator() {
   const el = document.getElementById("syncIndicator");
   if (!el) return;
-  el.textContent = serverOnline ? "🟢 Connected" : "🔴 Offline (changes may not be saved)";
-  el.style.color = serverOnline ? "#2F6D4F" : "#b03a2e";
+  if (!serverOnline) {
+    el.textContent = "🔴 Offline (changes may not be saved)";
+    el.style.color = "#b03a2e";
+  } else if (serverErrorStatus) {
+    el.textContent = `🟠 Server responded with HTTP ${serverErrorStatus}`;
+    el.style.color = "#b7791f";
+  } else {
+    el.textContent = "🟢 Connected";
+    el.style.color = "#2F6D4F";
+  }
 }
 
 function loadTechnicians() { return technicianCache; }
@@ -1728,7 +1744,8 @@ async function renderGallery() {
   try {
     complaints = await apiRequest("gallery");
   } catch (error) {
-    serverOnline = false;
+    serverOnline = Number.isInteger(error.status);
+    serverErrorStatus = serverOnline ? error.status : null;
     updateSyncIndicator();
     grid.innerHTML = `<p class="hint">${error.message}</p>`;
     empty.style.display = "none";
@@ -2397,7 +2414,8 @@ async function initializeApp() {
     if (isAdmin) showView("admin");
     else if (currentTech) showView("tech");
   } catch (error) {
-    serverOnline = false;
+    serverOnline = Number.isInteger(error.status);
+    serverErrorStatus = serverOnline ? error.status : null;
     updateSyncIndicator();
   }
 }

@@ -619,6 +619,13 @@ def get_session():
     })
 
 
+def public_technician(technician):
+    return {
+        key: value for key, value in technician.items()
+        if key not in {"password", "password_hash"}
+    }
+
+
 @app.route("/api/admin/dashboard", methods=["GET"])
 @login_required("admin")
 def admin_dashboard():
@@ -633,7 +640,7 @@ def admin_dashboard():
             data[row["key"]] = json.loads(row["value"])
         return jsonify({
             "complaints": data["complaints"],
-            "technicians": data["technicians"],
+            "technicians": [public_technician(tech) for tech in data["technicians"]],
             "suggestions": data["suggestions"],
             "extra_parks": data["extra_parks"],
         })
@@ -1018,11 +1025,7 @@ def technicians_api():
     if request.method == "GET":
         if session.get("role") != "admin":
             return jsonify({"error": "Authentication required."}), 401
-        return jsonify([
-            {key: value for key, value in tech.items()
-             if key not in {"password", "password_hash"}}
-            for tech in get_collection("technicians")
-        ])
+        return jsonify([public_technician(tech) for tech in get_collection("technicians")])
     error = require_csrf()
     if error:
         return error

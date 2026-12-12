@@ -188,6 +188,25 @@ class ParkManagementApiTests(unittest.TestCase):
             {"complaints", "technicians", "suggestions", "extra_parks"},
         )
 
+    def test_admin_dashboard_never_exposes_technician_password_hashes(self):
+        from app import set_collection
+
+        self.login_admin()
+        set_collection("technicians", [{
+            "id": 7,
+            "name": "Park Technician",
+            "username": "park-tech",
+            "password_hash": "scrypt:32768:8:1$private-hash",
+        }])
+
+        response = self.client.get("/api/admin/dashboard")
+
+        self.assertEqual(response.status_code, 200, response.get_json())
+        self.assertEqual(
+            response.get_json()["technicians"],
+            [{"id": 7, "name": "Park Technician", "username": "park-tech"}],
+        )
+
     def test_report_validation_tracking_and_private_fields(self):
         invalid = self.post("/api/complaints/new", {
             "citizen_name": "A",
