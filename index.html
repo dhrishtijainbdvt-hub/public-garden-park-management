@@ -1103,7 +1103,7 @@ function refreshFromServer(names, after) {
     if (n === "extra-parks") return syncPull("extra-parks").then(value => { if (value) extraParkCache = value; });
     return Promise.resolve(null);
   });
-  Promise.all(jobs).then(() => { if (typeof after === "function") after(); });
+  return Promise.all(jobs).then(() => { if (typeof after === "function") after(); });
 }
 
 // ---------- show/hide password toggle ----------
@@ -1186,10 +1186,12 @@ function showView(name) {
 }
 
 // Pull everything the municipality dashboard shows and re-render it with fresh data —
-// called right after opening the dashboard, and every few seconds while it stays open, so a
-// complaint a citizen just submitted on their own phone shows up here without a manual reload.
+// called right after opening the dashboard, and periodically while it stays visible, so new
+// citizen reports appear without a manual reload.
+let adminRefreshPromise = null;
 function refreshAdminView() {
-  syncPull("admin/dashboard").then(data => {
+  if (adminRefreshPromise) return adminRefreshPromise;
+  adminRefreshPromise = syncPull("admin/dashboard").then(data => {
     if (!data) return;
     if (!isAdmin) return;
     complaintCache = data.complaints;
@@ -1207,15 +1209,19 @@ function refreshAdminView() {
     if (analyticsPanel && analyticsPanel.classList.contains("active")) renderAnalytics();
     const suggPanel = document.getElementById("adminTab-suggestions");
     if (suggPanel && suggPanel.classList.contains("active")) renderSuggestionsAdmin();
-  });
+  }).finally(() => { adminRefreshPromise = null; });
+  return adminRefreshPromise;
 }
 
 // Same idea for the technician dashboard: pick up a newly-assigned complaint from the
 // municipality side without the technician needing to log out and back in.
+let techRefreshPromise = null;
 function refreshTechView() {
-  refreshFromServer(["complaints"], () => {
+  if (techRefreshPromise) return techRefreshPromise;
+  techRefreshPromise = refreshFromServer(["complaints"], () => {
     if (currentTech && !technicianHasPendingEdits()) renderTechDashboard();
-  });
+  }).finally(() => { techRefreshPromise = null; });
+  return techRefreshPromise;
 }
 
 let dashboardPollTimer = null;
@@ -1238,10 +1244,11 @@ function technicianHasPendingEdits() {
 function startDashboardPolling(which) {
   stopDashboardPolling();
   dashboardPollTimer = setInterval(() => {
+    if (document.visibilityState === "hidden") return;
     if (which === "admin" && isAdmin && document.getElementById("view-admin").classList.contains("active")) refreshAdminView();
     else if (which === "tech" && currentTech && document.getElementById("view-tech").classList.contains("active")) refreshTechView();
     else stopDashboardPolling();
-  }, 5000);
+  }, 15000);
 }
 function stopDashboardPolling() {
   if (dashboardPollTimer) { clearInterval(dashboardPollTimer); dashboardPollTimer = null; }

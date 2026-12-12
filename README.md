@@ -60,11 +60,12 @@ persistent disk (for example, mounted at `/var/data`) and set
 database setting is provided instead of silently creating a fresh database in
 Render's temporary deploy directory. Render does not receive the local
 `.env.local` file; add `DATABASE_URL` to the Render web service's environment
-settings without committing or sharing its value. The app reuses one PostgreSQL
-connection within each web request and closes it afterward, avoiding stale
-connections across Neon's automatic compute suspension. The first request can
-still be slower when Render or the database provider has suspended a free
-service.
+settings without committing or sharing its value. The app uses a bounded
+PostgreSQL connection pool with a health check on checkout; idle connections are
+recycled before Neon's free compute can suspend and leave stale sockets behind.
+Municipality and technician dashboards poll every 15 seconds while visible and
+do not overlap slow refreshes. The first request can still be slower after
+Render's free web service or Neon's free compute has suspended.
 
 Switching from SQLite to PostgreSQL does not automatically copy existing data.
 Back up and migrate the SQLite database before switching if it is still available.

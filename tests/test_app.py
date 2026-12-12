@@ -60,6 +60,35 @@ class ParkManagementApiTests(unittest.TestCase):
         connection.close_at_request_end()
         self.assertTrue(raw_connection.closed)
 
+    def test_request_scoped_pooled_connection_returns_to_pool_once(self):
+        class FakePool:
+            def __init__(self):
+                self.returned = []
+
+            def putconn(self, connection):
+                self.returned.append(connection)
+
+        class FakeConnection:
+            closed = False
+
+            def close(self):
+                self.closed = True
+
+        pool = FakePool()
+        raw_connection = FakeConnection()
+        connection = PostgresConnection(
+            raw_connection, pool=pool, request_scoped=True
+        )
+
+        connection.close()
+        self.assertEqual(pool.returned, [])
+        self.assertFalse(raw_connection.closed)
+
+        connection.close_at_request_end()
+        connection.close_at_request_end()
+        self.assertEqual(pool.returned, [raw_connection])
+        self.assertFalse(raw_connection.closed)
+
     def test_production_requires_explicit_persistent_database_path(self):
         with self.assertRaisesRegex(RuntimeError, "DATABASE_PATH"):
             resolve_database_path(None, "production", TEST_DIRECTORY)

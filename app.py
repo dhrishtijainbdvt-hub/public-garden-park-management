@@ -1,5 +1,6 @@
 """Davangere Park and Garden Management Flask application."""
 
+import atexit
 import base64
 import hashlib
 import hmac
@@ -58,6 +59,8 @@ DB_PATH = None if DATABASE_URL else resolve_database_path(
     os.environ.get("DATABASE_PATH"), APP_ENV, APP_DIR, on_render=ON_RENDER
 )
 _lock = threading.RLock()
+_postgres_pool = None
+_postgres_pool_lock = threading.Lock()
 configured_secret_key = resolve_secret_key(
     os.environ.get("SECRET_KEY"), APP_ENV, on_render=ON_RENDER
 )
@@ -112,9 +115,11 @@ class InvalidTechnicianUpdate(ValueError):
 
 
 class PostgresConnection:
-    def __init__(self, connection, request_scoped=False):
+    def __init__(self, connection, pool=None, request_scoped=False):
         self.connection = connection
+        self.pool = pool
         self.request_scoped = request_scoped
+        self.released = False
 
     def execute(self, statement, parameters=()):
         if statement.strip().upper() == "BEGIN IMMEDIATE":
@@ -125,10 +130,19 @@ class PostgresConnection:
 
     def close(self):
         if not self.request_scoped:
-            self.connection.close()
+            self._release()
 
     def close_at_request_end(self):
-        self.connection.close()
+        self._release()
+
+    def _release(self):
+        if self.released:
+            return
+        self.released = True
+        if self.pool is not None:
+            self.pool.putconn(self.connection)
+        else:
+            self.connection.close()
 
     def __getattr__(self, name):
         return getattr(self.connection, name)
@@ -149,14 +163,43 @@ def get_db():
     return conn
 
 
-def connect_postgres(request_scoped=False):
-    import psycopg
-    from psycopg.rows import dict_row
+def get_postgres_pool():
+    global _postgres_pool
+    if _postgres_pool is None:
+        with _postgres_pool_lock:
+            if _postgres_pool is None:
+                from psycopg.rows import dict_row
+                from psycopg_pool import ConnectionPool
 
-    conn = psycopg.connect(
-        DATABASE_URL, connect_timeout=10, row_factory=dict_row
-    )
-    return PostgresConnection(conn, request_scoped=request_scoped)
+                _postgres_pool = ConnectionPool(
+                    conninfo=DATABASE_URL,
+                    min_size=0,
+                    max_size=10,
+                    max_idle=120,
+                    timeout=30,
+                    reconnect_timeout=30,
+                    check=ConnectionPool.check_connection,
+                    kwargs={
+                        "connect_timeout": 10,
+                        "row_factory": dict_row,
+                    },
+                    open=True,
+                )
+    return _postgres_pool
+
+
+def close_postgres_pool():
+    if _postgres_pool is not None:
+        _postgres_pool.close()
+
+
+atexit.register(close_postgres_pool)
+
+
+def connect_postgres(request_scoped=False):
+    pool = get_postgres_pool()
+    conn = pool.getconn()
+    return PostgresConnection(conn, pool=pool, request_scoped=request_scoped)
 
 
 @app.teardown_appcontext
