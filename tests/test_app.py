@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 TEST_DIRECTORY = tempfile.mkdtemp(prefix="davangere-park-tests-")
 os.environ["DATABASE_PATH"] = os.path.join(TEST_DIRECTORY, "test.db")
@@ -8,6 +9,7 @@ os.environ["ADMIN_PASSWORD"] = "Test-Admin-Passphrase-2026!"
 os.environ["SECRET_KEY"] = "test-only-secret-key"
 os.environ["APP_ENV"] = "test"
 
+import app as app_module  # noqa: E402
 from app import (  # noqa: E402
     PostgresConnection,
     app,
@@ -63,6 +65,21 @@ class ParkManagementApiTests(unittest.TestCase):
             raw_connection.calls[1],
             ("SELECT pg_advisory_xact_lock(%s)", (735834612345,)),
         )
+
+    def test_postgres_pool_checks_connections_when_borrowed(self):
+        with (
+            patch("app.DATABASE_URL", "postgresql://app:secret@db.example.com/neondb"),
+            patch("app._postgres_pool", None),
+            patch("psycopg_pool.ConnectionPool") as pool_type,
+        ):
+            pool = object()
+            pool_type.return_value = pool
+
+            self.assertIs(app_module.get_postgres_pool(), pool)
+            self.assertIs(
+                pool_type.call_args.kwargs["check"],
+                pool_type.check_connection,
+            )
 
     def test_request_scoped_postgres_connection_closes_only_at_request_end(self):
         class FakeConnection:
