@@ -1,3 +1,4 @@
+import logging
 import os
 import tempfile
 import unittest
@@ -11,6 +12,7 @@ os.environ["APP_ENV"] = "test"
 
 import app as app_module  # noqa: E402
 from app import (  # noqa: E402
+    _DatabaseUrlRedactionFilter,
     PostgresConnection,
     app,
     get_collection,
@@ -106,6 +108,22 @@ class ParkManagementApiTests(unittest.TestCase):
         self.assertIn("host=db.example.com", captured.output[0])
         self.assertIn("'pool_size': 0", captured.output[0])
         self.assertNotIn("secret", captured.output[0])
+
+    def test_database_url_redaction_filter_hides_credentials(self):
+        record = logging.LogRecord(
+            "psycopg.pool",
+            logging.INFO,
+            "",
+            0,
+            "connection failed for %s",
+            ("postgresql://app:secret@db.example.com/neondb?password=other",),
+            None,
+        )
+
+        self.assertTrue(_DatabaseUrlRedactionFilter().filter(record))
+        self.assertNotIn("secret", record.getMessage())
+        self.assertNotIn("other", record.getMessage())
+        self.assertIn("db.example.com", record.getMessage())
 
     def test_request_scoped_postgres_connection_closes_only_at_request_end(self):
         class FakeConnection:

@@ -187,6 +187,24 @@ def get_db():
     return conn
 
 
+class _DatabaseUrlRedactionFilter(logging.Filter):
+    def filter(self, record):
+        message = record.getMessage()
+        message = re.sub(
+            r"(?i)(postgres(?:ql)?://)[^@\s]+@",
+            r"\1[REDACTED]@",
+            message,
+        )
+        message = re.sub(
+            r"(?i)(password\s*=\s*)\S+",
+            r"\1[REDACTED]",
+            message,
+        )
+        record.msg = message
+        record.args = ()
+        return True
+
+
 def get_postgres_pool():
     global _postgres_pool
     if _postgres_pool is None:
@@ -196,7 +214,17 @@ def get_postgres_pool():
                 from psycopg_pool import ConnectionPool
 
                 if IS_PRODUCTION:
-                    logging.getLogger("psycopg.pool").setLevel(logging.INFO)
+                    pool_logger = logging.getLogger("psycopg.pool")
+                    pool_logger.setLevel(logging.INFO)
+                    if not any(
+                        getattr(handler, "_park_tracker_pool_handler", False)
+                        for handler in pool_logger.handlers
+                    ):
+                        handler = logging.StreamHandler()
+                        handler.addFilter(_DatabaseUrlRedactionFilter())
+                        handler._park_tracker_pool_handler = True
+                        pool_logger.addHandler(handler)
+                    pool_logger.propagate = False
                 _postgres_pool = ConnectionPool(
                     conninfo=DATABASE_URL,
                     min_size=0,
