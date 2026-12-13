@@ -61,11 +61,10 @@ database setting is provided instead of silently creating a fresh database in
 Render's temporary deploy directory. Render does not receive the local
 `.env.local` file; add `DATABASE_URL` to the Render web service's environment
 settings without committing or sharing its value. The app uses a bounded
-PostgreSQL connection pool; idle connections are recycled before Neon's free
-compute can suspend and leave stale sockets behind, and broken connections are
-discarded by the pool. Neon `-pooler` URLs are normalized to the direct database
-hostname; the application already manages its own connection pool, and the
-production endpoint's transaction pooler may be disabled.
+PostgreSQL connection pool with a health check when borrowing connections.
+Neon URLs are normalized to the pooled `-pooler` hostname, which Neon recommends
+for web applications; the app's transaction-scoped queries are compatible with
+Neon transaction pooling.
 Municipality and technician dashboards poll every 15 seconds while visible and
 do not overlap slow refreshes. The first request can still be slower after
 Render's free web service or Neon's free compute has suspended.

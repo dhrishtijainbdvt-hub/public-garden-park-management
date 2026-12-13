@@ -41,13 +41,14 @@ def normalize_neon_database_url(database_url):
         return database_url
     parsed = urlsplit(database_url)
     host = parsed.hostname or ""
-    if not host.endswith(".neon.tech") or "-pooler." not in host.lower():
+    if not host.endswith(".neon.tech") or "-pooler." in host.lower():
         return database_url
     userinfo, separator, host_and_port = parsed.netloc.rpartition("@")
     if not separator:
         host_and_port = parsed.netloc
     host_and_port = re.sub(
-        r"-pooler(?=\.)", "", host_and_port, count=1, flags=re.IGNORECASE
+        r"^([^.]+)(?=\.)", r"\1-pooler", host_and_port, count=1,
+        flags=re.IGNORECASE,
     )
     netloc = f"{userinfo}@{host_and_port}" if separator else host_and_port
     return urlunsplit(
