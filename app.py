@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import html
 import json
+import logging
 import os
 import re
 import secrets
@@ -194,6 +195,8 @@ def get_postgres_pool():
                 from psycopg.rows import dict_row
                 from psycopg_pool import ConnectionPool
 
+                if IS_PRODUCTION:
+                    logging.getLogger("psycopg.pool").setLevel(logging.INFO)
                 _postgres_pool = ConnectionPool(
                     conninfo=DATABASE_URL,
                     min_size=0,
@@ -220,8 +223,19 @@ atexit.register(close_postgres_pool)
 
 
 def connect_postgres(request_scoped=False):
+    from psycopg_pool import PoolTimeout
+
     pool = get_postgres_pool()
-    conn = pool.getconn()
+    try:
+        conn = pool.getconn()
+    except PoolTimeout:
+        app.logger.error(
+            "PostgreSQL connection pool checkout timed out "
+            "(host=%s, stats=%s)",
+            urlsplit(DATABASE_URL).hostname,
+            pool.get_stats(),
+        )
+        raise
     return PostgresConnection(conn, pool=pool, request_scoped=request_scoped)
 
 

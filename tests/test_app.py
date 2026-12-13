@@ -84,6 +84,29 @@ class ParkManagementApiTests(unittest.TestCase):
                 pool_type.check_connection,
             )
 
+    def test_postgres_pool_timeout_logs_only_safe_connection_details(self):
+        from psycopg_pool import PoolTimeout
+
+        class FailingPool:
+            def getconn(self):
+                raise PoolTimeout("checkout timed out")
+
+            def get_stats(self):
+                return {"pool_size": 0, "requests_waiting": 1}
+
+        database_url = "postgresql://app:secret@db.example.com/neondb"
+        with (
+            patch("app.DATABASE_URL", database_url),
+            patch("app.get_postgres_pool", return_value=FailingPool()),
+            self.assertLogs(app_module.app.logger, level="ERROR") as captured,
+        ):
+            with self.assertRaises(PoolTimeout):
+                app_module.connect_postgres()
+
+        self.assertIn("host=db.example.com", captured.output[0])
+        self.assertIn("'pool_size': 0", captured.output[0])
+        self.assertNotIn("secret", captured.output[0])
+
     def test_request_scoped_postgres_connection_closes_only_at_request_end(self):
         class FakeConnection:
             closed = False
