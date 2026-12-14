@@ -8,3 +8,5 @@ data.db
 data.db-*
 Thumbs.db
 .DS_Store
+.neon
+node_modules/
