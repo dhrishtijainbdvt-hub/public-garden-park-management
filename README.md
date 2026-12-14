@@ -60,13 +60,13 @@ persistent disk (for example, mounted at `/var/data`) and set
 database setting is provided instead of silently creating a fresh database in
 Render's temporary deploy directory. Render does not receive the local
 `.env.local` file; add `DATABASE_URL` to the Render web service's environment
-settings without committing or sharing its value. The app uses a bounded
-PostgreSQL connection pool with a health check when borrowing connections.
-Neon URLs are normalized to the pooled `-pooler` hostname, which Neon recommends
-for web applications; the app's transaction-scoped queries are compatible with
-Neon transaction pooling. If a database checkout times out, Render logs include
-the sanitized endpoint hostname and pool statistics; Psycopg pool connection
-errors are also logged at INFO level. Never share the `DATABASE_URL` value.
+settings without committing or sharing its value. The app opens a fresh
+PostgreSQL connection per request and uses Neon’s server-side connection pooler
+for Neon URLs. This avoids keeping stale client connections when Neon suspends
+its free compute. Database transactions are scoped to each request and are
+compatible with Neon transaction pooling. Temporary PostgreSQL connection
+failures return HTTP 503 with a retry message instead of an internal server error.
+Never share the `DATABASE_URL` value.
 Municipality and technician dashboards poll every 15 seconds while visible and
 do not overlap slow refreshes. The first request can still be slower after
 Render's free web service or Neon's free compute has suspended.

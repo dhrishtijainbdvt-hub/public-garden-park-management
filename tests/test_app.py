@@ -1,4 +1,3 @@
-import logging
 import os
 import tempfile
 import unittest
@@ -12,7 +11,6 @@ os.environ["APP_ENV"] = "test"
 
 import app as app_module  # noqa: E402
 from app import (  # noqa: E402
-    _DatabaseUrlRedactionFilter,
     PostgresConnection,
     app,
     get_collection,
@@ -71,59 +69,42 @@ class ParkManagementApiTests(unittest.TestCase):
             ("SELECT pg_advisory_xact_lock(%s)", (735834612345,)),
         )
 
-    def test_postgres_pool_checks_connections_when_borrowed(self):
+    def test_postgres_connection_uses_neon_pooler_without_client_pool(self):
+        from psycopg.rows import dict_row
+
+        pooled_url = "postgresql://app:secret@db-example-pooler.neon.tech/neondb"
+        raw_connection = object()
+        with (
+            patch("app.DATABASE_URL", pooled_url),
+            patch("psycopg.connect", return_value=raw_connection) as connect,
+        ):
+            connection = app_module.connect_postgres(request_scoped=True)
+
+        connect.assert_called_once_with(
+            pooled_url,
+            connect_timeout=20,
+            row_factory=dict_row,
+        )
+        self.assertIs(connection.connection, raw_connection)
+        self.assertTrue(connection.request_scoped)
+
+    def test_database_connection_failure_returns_retryable_service_error(self):
+        from psycopg import OperationalError
+
         with (
             patch("app.DATABASE_URL", "postgresql://app:secret@db.example.com/neondb"),
-            patch("app._postgres_pool", None),
-            patch("psycopg_pool.ConnectionPool") as pool_type,
+            patch(
+                "app.connect_postgres",
+                side_effect=OperationalError("connection unavailable"),
+            ),
         ):
-            pool = object()
-            pool_type.return_value = pool
+            response = self.client.get("/api/extra-parks")
 
-            self.assertIs(app_module.get_postgres_pool(), pool)
-            self.assertIs(
-                pool_type.call_args.kwargs["check"],
-                pool_type.check_connection,
-            )
-
-    def test_postgres_pool_timeout_logs_only_safe_connection_details(self):
-        from psycopg_pool import PoolTimeout
-
-        class FailingPool:
-            def getconn(self):
-                raise PoolTimeout("checkout timed out")
-
-            def get_stats(self):
-                return {"pool_size": 0, "requests_waiting": 1}
-
-        database_url = "postgresql://app:secret@db.example.com/neondb"
-        with (
-            patch("app.DATABASE_URL", database_url),
-            patch("app.get_postgres_pool", return_value=FailingPool()),
-            self.assertLogs(app_module.app.logger, level="ERROR") as captured,
-        ):
-            with self.assertRaises(PoolTimeout):
-                app_module.connect_postgres()
-
-        self.assertIn("host=db.example.com", captured.output[0])
-        self.assertIn("'pool_size': 0", captured.output[0])
-        self.assertNotIn("secret", captured.output[0])
-
-    def test_database_url_redaction_filter_hides_credentials(self):
-        record = logging.LogRecord(
-            "psycopg.pool",
-            logging.INFO,
-            "",
-            0,
-            "connection failed for %s",
-            ("postgresql://app:secret@db.example.com/neondb?password=other",),
-            None,
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(
+            response.get_json()["error"],
+            "The database is temporarily unavailable. Please try again shortly.",
         )
-
-        self.assertTrue(_DatabaseUrlRedactionFilter().filter(record))
-        self.assertNotIn("secret", record.getMessage())
-        self.assertNotIn("other", record.getMessage())
-        self.assertIn("db.example.com", record.getMessage())
 
     def test_request_scoped_postgres_connection_closes_only_at_request_end(self):
         class FakeConnection:
@@ -141,34 +122,26 @@ class ParkManagementApiTests(unittest.TestCase):
         connection.close_at_request_end()
         self.assertTrue(raw_connection.closed)
 
-    def test_request_scoped_pooled_connection_returns_to_pool_once(self):
-        class FakePool:
-            def __init__(self):
-                self.returned = []
-
-            def putconn(self, connection):
-                self.returned.append(connection)
-
+    def test_request_scoped_connection_closes_once_at_request_end(self):
         class FakeConnection:
+            close_count = 0
+
             closed = False
 
             def close(self):
+                self.close_count += 1
                 self.closed = True
 
-        pool = FakePool()
         raw_connection = FakeConnection()
-        connection = PostgresConnection(
-            raw_connection, pool=pool, request_scoped=True
-        )
+        connection = PostgresConnection(raw_connection, request_scoped=True)
 
         connection.close()
-        self.assertEqual(pool.returned, [])
         self.assertFalse(raw_connection.closed)
 
         connection.close_at_request_end()
         connection.close_at_request_end()
-        self.assertEqual(pool.returned, [raw_connection])
-        self.assertFalse(raw_connection.closed)
+        self.assertEqual(raw_connection.close_count, 1)
+        self.assertTrue(raw_connection.closed)
 
     def test_production_requires_explicit_persistent_database_path(self):
         with self.assertRaisesRegex(RuntimeError, "DATABASE_PATH"):

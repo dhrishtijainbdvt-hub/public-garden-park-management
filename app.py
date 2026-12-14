@@ -1,12 +1,10 @@
 """Davangere Park and Garden Management Flask application."""
 
-import atexit
 import base64
 import hashlib
 import hmac
 import html
 import json
-import logging
 import os
 import re
 import secrets
@@ -25,6 +23,7 @@ from flask import (
     send_from_directory,
     session,
 )
+from psycopg import OperationalError
 from werkzeug.security import check_password_hash, generate_password_hash
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -83,8 +82,6 @@ DB_PATH = None if DATABASE_URL else resolve_database_path(
     os.environ.get("DATABASE_PATH"), APP_ENV, APP_DIR, on_render=ON_RENDER
 )
 _lock = threading.RLock()
-_postgres_pool = None
-_postgres_pool_lock = threading.Lock()
 configured_secret_key = resolve_secret_key(
     os.environ.get("SECRET_KEY"), APP_ENV, on_render=ON_RENDER
 )
@@ -139,9 +136,8 @@ class InvalidTechnicianUpdate(ValueError):
 
 
 class PostgresConnection:
-    def __init__(self, connection, pool=None, request_scoped=False):
+    def __init__(self, connection, request_scoped=False):
         self.connection = connection
-        self.pool = pool
         self.request_scoped = request_scoped
         self.released = False
 
@@ -163,10 +159,7 @@ class PostgresConnection:
         if self.released:
             return
         self.released = True
-        if self.pool is not None:
-            self.pool.putconn(self.connection)
-        else:
-            self.connection.close()
+        self.connection.close()
 
     def __getattr__(self, name):
         return getattr(self.connection, name)
@@ -187,84 +180,16 @@ def get_db():
     return conn
 
 
-class _DatabaseUrlRedactionFilter(logging.Filter):
-    def filter(self, record):
-        message = record.getMessage()
-        message = re.sub(
-            r"(?i)(postgres(?:ql)?://)[^@\s]+@",
-            r"\1[REDACTED]@",
-            message,
-        )
-        message = re.sub(
-            r"(?i)(password\s*=\s*)\S+",
-            r"\1[REDACTED]",
-            message,
-        )
-        record.msg = message
-        record.args = ()
-        return True
-
-
-def get_postgres_pool():
-    global _postgres_pool
-    if _postgres_pool is None:
-        with _postgres_pool_lock:
-            if _postgres_pool is None:
-                from psycopg.rows import dict_row
-                from psycopg_pool import ConnectionPool
-
-                if IS_PRODUCTION:
-                    pool_logger = logging.getLogger("psycopg.pool")
-                    pool_logger.setLevel(logging.INFO)
-                    if not any(
-                        getattr(handler, "_park_tracker_pool_handler", False)
-                        for handler in pool_logger.handlers
-                    ):
-                        handler = logging.StreamHandler()
-                        handler.addFilter(_DatabaseUrlRedactionFilter())
-                        handler._park_tracker_pool_handler = True
-                        pool_logger.addHandler(handler)
-                    pool_logger.propagate = False
-                _postgres_pool = ConnectionPool(
-                    conninfo=DATABASE_URL,
-                    min_size=0,
-                    max_size=10,
-                    max_idle=120,
-                    timeout=30,
-                    reconnect_timeout=30,
-                    check=ConnectionPool.check_connection,
-                    kwargs={
-                        "connect_timeout": 10,
-                        "row_factory": dict_row,
-                    },
-                    open=True,
-                )
-    return _postgres_pool
-
-
-def close_postgres_pool():
-    if _postgres_pool is not None:
-        _postgres_pool.close()
-
-
-atexit.register(close_postgres_pool)
-
-
 def connect_postgres(request_scoped=False):
-    from psycopg_pool import PoolTimeout
+    from psycopg import connect
+    from psycopg.rows import dict_row
 
-    pool = get_postgres_pool()
-    try:
-        conn = pool.getconn()
-    except PoolTimeout:
-        app.logger.error(
-            "PostgreSQL connection pool checkout timed out "
-            "(host=%s, stats=%s)",
-            urlsplit(DATABASE_URL).hostname,
-            pool.get_stats(),
-        )
-        raise
-    return PostgresConnection(conn, pool=pool, request_scoped=request_scoped)
+    conn = connect(
+        DATABASE_URL,
+        connect_timeout=20,
+        row_factory=dict_row,
+    )
+    return PostgresConnection(conn, request_scoped=request_scoped)
 
 
 @app.teardown_appcontext
@@ -647,6 +572,18 @@ def normalize_phone(value):
 @app.errorhandler(413)
 def request_too_large(_error):
     return jsonify({"error": "Request is too large. Please use a smaller photo."}), 413
+
+
+@app.errorhandler(OperationalError)
+def database_unavailable(_error):
+    app.logger.error(
+        "PostgreSQL request failed (host=%s, error=%s)",
+        urlsplit(DATABASE_URL or "").hostname,
+        type(_error).__name__,
+    )
+    return jsonify({
+        "error": "The database is temporarily unavailable. Please try again shortly."
+    }), 503
 
 
 @app.after_request
